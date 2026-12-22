@@ -24,12 +24,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -78,6 +81,10 @@ enum class AnimalType(
     DOVE("平安鴿 (dove)", "平", "安", Color(0xFFE6951D))
 }
 
+data class DrawnStroke(
+    val points: List<Offset>
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,11 +103,11 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun ExamScreen(modifier: Modifier = Modifier) {
-    AnimalScrollScreen(modifier = modifier)
+    AnimalDoodleScreen(modifier = modifier)
 }
 
 @Composable
-fun AnimalScrollScreen(modifier: Modifier = Modifier) {
+fun AnimalDoodleScreen(modifier: Modifier = Modifier) {
     val animals = remember {
         listOf(AnimalType.FISH, AnimalType.SHEEP, AnimalType.DOVE)
     }
@@ -108,70 +115,184 @@ fun AnimalScrollScreen(modifier: Modifier = Modifier) {
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
+    // 塗鴉筆畫與上方提示文字
+    val strokes = remember { mutableStateListOf<DrawnStroke>() }
+    var currentPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var feedbackMessage by remember { mutableStateOf("請在畫布塗鴉，再按「辨識」") }
+
+    fun clearCanvas() {
+        strokes.clear()
+        currentPoints = emptyList()
+        feedbackMessage = "請在畫布塗鴉，再按「辨識」"
+    }
+
+    fun recognizeDrawing() {
+        val totalPoints = strokes.sumOf { it.points.size } + currentPoints.size
+        feedbackMessage = if (totalPoints < 8) {
+            "請在畫布塗鴉，再按「辨識」"
+        } else {
+            "已辨識塗鴉（筆畫數：${strokes.size}）｜目標：${selectedAnimal.displayName}"
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.White)
+            .background(Color(0xFFFBF7FF))
             .border(1.dp, Color(0xFF374151))
     ) {
-        // 頂部標題與提示列（對應圖片上方「動物塗鴉 (楊子青)」與「請畫出…」）
-        Column(
+        // 頂部標題 + 辨識/清除按鈕 + 提示文字
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFFFAFAFA))
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            Column(modifier = Modifier.widthIn(min = 150.dp)) {
+                Text(
+                    text = "動物塗鴉（陳韋宏）",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF111827)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "請畫出 ${selectedAnimal.displayName}",
+                    fontSize = 15.sp,
+                    color = Color(0xFF1F2937)
+                )
+            }
+
+            Button(
+                onClick = { recognizeDrawing() },
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5D537B))
+            ) {
+                Text("辨識", color = Color.White)
+            }
+
+            Button(
+                onClick = { clearCanvas() },
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5D537B))
+            ) {
+                Text("清除", color = Color.White)
+            }
+
             Text(
-                text = "動物塗鴉（陳韋宏）",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF111827)
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "請畫出 ${selectedAnimal.displayName}",
-                fontSize = 17.sp,
-                color = Color(0xFF1F2937)
+                text = feedbackMessage,
+                fontSize = 14.sp,
+                color = Color(0xFF1F2937),
+                modifier = Modifier.weight(1f)
             )
         }
 
-        HorizontalDivider(thickness = 2.dp, color = Color(0xFF374151))
+        HorizontalDivider(thickness = 1.dp, color = Color(0xFFD1D5DB))
 
-        // 可上下捲動與觸控的動物清單
-        LazyColumn(
-            state = listState,
+        // 主體：左側動物上下捲動 + 右側藍色邊框自由塗鴉畫布
+        Row(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(vertical = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(48.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .fillMaxWidth()
         ) {
-            itemsIndexed(animals) { index, animal ->
-                val isSelected = animal == selectedAnimal
-                AnimalRowItem(
-                    animal = animal,
-                    isSelected = isSelected,
-                    onClick = {
-                        selectedAnimal = animal
-                        coroutineScope.launch {
-                            listState.animateScrollToItem(index)
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .width(210.dp)
+                    .fillMaxHeight()
+                    .background(Color.White),
+                contentPadding = PaddingValues(vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                itemsIndexed(animals) { index, animal ->
+                    val isSelected = animal == selectedAnimal
+                    AnimalRowItem(
+                        animal = animal,
+                        isSelected = isSelected,
+                        onClick = {
+                            selectedAnimal = animal
+                            coroutineScope.launch {
+                                listState.animateScrollToItem(index)
+                            }
+                        }
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(12.dp)
+                    .border(3.dp, Color(0xFF0018F9))
+                    .background(Color(0xFFFBF7FF))
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { offset ->
+                                    currentPoints = listOf(offset)
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    currentPoints = currentPoints + change.position
+                                },
+                                onDragEnd = {
+                                    if (currentPoints.isNotEmpty()) {
+                                        strokes.add(DrawnStroke(currentPoints))
+                                        currentPoints = emptyList()
+                                    }
+                                },
+                                onDragCancel = {
+                                    currentPoints = emptyList()
+                                }
+                            )
+                        }
+                ) {
+                    val strokeStyle = Stroke(
+                        width = 10f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+
+                    strokes.forEach { stroke ->
+                        if (stroke.points.size > 1) {
+                            val path = Path().apply {
+                                moveTo(stroke.points.first().x, stroke.points.first().y)
+                                for (i in 1 until stroke.points.size) {
+                                    lineTo(stroke.points[i].x, stroke.points[i].y)
+                                }
+                            }
+                            drawPath(path = path, color = Color.Black, style = strokeStyle)
                         }
                     }
-                )
+
+                    if (currentPoints.size > 1) {
+                        val activePath = Path().apply {
+                            moveTo(currentPoints.first().x, currentPoints.first().y)
+                            for (i in 1 until currentPoints.size) {
+                                lineTo(currentPoints[i].x, currentPoints[i].y)
+                            }
+                        }
+                        drawPath(path = activePath, color = Color.Black, style = strokeStyle)
+                    }
+                }
             }
         }
 
-        // 底部狀態列
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = Color(0xFFF9FAFB),
             border = BorderStroke(1.dp, Color(0xFFD1D5DB))
         ) {
             Text(
-                text = "上下捲動或點選動物以切換｜目前：${selectedAnimal.displayName}",
-                modifier = Modifier.padding(10.dp),
-                fontSize = 13.sp,
+                text = "左側上下捲動選動物｜右側自由塗鴉｜按「清除」重設畫布與提示",
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                fontSize = 12.sp,
                 color = Color(0xFF4B5563)
             )
         }
@@ -188,24 +309,24 @@ fun AnimalRowItem(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
         Text(
             text = animal.leftChar,
-            fontSize = 18.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.width(28.dp)
+            modifier = Modifier.width(20.dp)
         )
 
         Box(
             modifier = Modifier
-                .size(180.dp)
+                .size(124.dp)
                 .clip(CircleShape)
                 .background(animal.bgColor)
                 .border(
-                    width = if (isSelected) 4.dp else 2.dp,
+                    width = if (isSelected) 3.dp else 1.5.dp,
                     color = if (isSelected) Color(0xFF0B57D0) else Color(0xFF1F2937),
                     shape = CircleShape
                 ),
@@ -216,17 +337,17 @@ fun AnimalRowItem(
 
         Text(
             text = animal.rightChar,
-            fontSize = 18.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.width(28.dp)
+            modifier = Modifier.width(20.dp)
         )
     }
 }
 
 @Composable
 fun AnimalArtwork(animal: AnimalType) {
-    Canvas(modifier = Modifier.size(136.dp)) {
-        val stroke = Stroke(width = 5f)
+    Canvas(modifier = Modifier.size(96.dp)) {
+        val stroke = Stroke(width = 4f)
         when (animal) {
             AnimalType.FISH -> {
                 drawOval(
@@ -251,7 +372,7 @@ fun AnimalArtwork(animal: AnimalType) {
                 drawPath(tail, color = Color(0xFF1F2937), style = stroke)
                 drawCircle(
                     color = Color(0xFF1F2937),
-                    radius = 8f,
+                    radius = 6f,
                     center = Offset(size.width * 0.26f, size.height * 0.45f)
                 )
             }
@@ -279,7 +400,7 @@ fun AnimalArtwork(animal: AnimalType) {
                 drawPath(face, color = Color(0xFF1F2937), style = stroke)
                 drawCircle(
                     color = Color(0xFF1F2937),
-                    radius = 7f,
+                    radius = 5.5f,
                     center = Offset(size.width * 0.30f, size.height * 0.62f)
                 )
             }
