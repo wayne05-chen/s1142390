@@ -1,5 +1,7 @@
 package tw.edu.pu.csim.tcyang.s1142390
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -66,24 +68,181 @@ import kotlin.io.path.Path
 import kotlin.io.path.moveTo
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import android.graphics.Paint
+import android.provider.ContactsContract.CommonDataKinds.Website.URL
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.apply
+import kotlin.math.max
+import kotlin.math.min
+
+import androidx.compose.foundation.Image
+
+import androidx.compose.ui.res.painterResource
+import androidx.annotation.DrawableRes
 
 enum class AnimalType(
     val displayName: String,
+    val targetKey: String,
     val leftChar: String,
     val rightChar: String,
-    val bgColor: Color
+    val bgColor: Color,
+    @DrawableRes val drawableRes: Int
 ) {
-    FISH("幸福魚 (fish)", "幸", "福", Color(0xFF9AD0EC)),
-    SHEEP("喜樂羊 (sheep)", "喜", "樂", Color(0xFFF39DA2)),
-    DOVE("平安鴿 (dove)", "平", "安", Color(0xFFE6951D))
+    FISH("幸福魚 (fish)", "fish", "幸", "福", Color(0xFF9AD0EC), R.drawable.fish),
+    SHEEP("喜樂羊 (sheep)", "sheep", "喜", "樂", Color(0xFFF39DA2), R.drawable.sheep),
+    DOVE("平安鴿 (dove)", "dove", "平", "安", Color(0xFFE6951D), R.drawable.dove)
 }
 
 data class DrawnStroke(
     val points: List<Offset>
 )
+
+data class RecognitionResult(
+    val label: String,
+    val score: Double?
+)
+
+object AutoDrawRecognizer {
+    // 若有自建或課程後端轉接網址，可改為該網址
+    private const val MODEL_URL =
+        "https://router.huggingface.co/hf-inference/models/zxx-Zsym-x-autodraw"
+
+    suspend fun recognize(
+        pngBytes: ByteArray,
+        hfToken: String? = null
+    ): Result<RecognitionResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (URL(MODEL_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                doOutput = true
+                setRequestProperty("Content-Type", "image/png")
+                setRequestProperty("Accept", "application/json")
+                if (!hfToken.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $hfToken")
+                }
+            }
+
+            conn.outputStream.use { out ->
+                out.write(pngBytes)
+                out.flush()
+            }
+
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()
+                ?.use { it.readText() }
+                .orEmpty()
+
+            if (code !in 200..299) {
+                error("HTTP $code: $body")
+            }
+
+            parseRecognitionResponse(body)
+        }
+    }
+
+    private fun parseRecognitionResponse(raw: String): RecognitionResult {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("[")) {
+            val arr = JSONArray(trimmed)
+            if (arr.length() > 0) {
+                val first = arr.getJSONObject(0)
+                return RecognitionResult(
+                    label = first.optString("label", "unknown"),
+                    score = if (first.has("score")) first.optDouble("score") else null
+                )
+            }
+        } else if (trimmed.startsWith("{")) {
+            val obj = JSONObject(trimmed)
+            if (obj.has("label")) {
+                return RecognitionResult(
+                    label = obj.optString("label", "unknown"),
+                    score = if (obj.has("score")) obj.optDouble("score") else null
+                )
+            }
+        }
+        error("無法解析辨識回應: $raw")
+    }
+}
+
+fun strokesToPngBytes(
+    strokes: List<DrawnStroke>,
+    currentPoints: List<Offset>,
+    canvasSize: Int = 256
+): ByteArray {
+    val allStrokes = buildList {
+        addAll(strokes)
+        if (currentPoints.size > 1) add(DrawnStroke(currentPoints))
+    }
+
+    var minX = Float.POSITIVE_INFINITY
+    var minY = Float.POSITIVE_INFINITY
+    var maxX = Float.NEGATIVE_INFINITY
+    var maxY = Float.NEGATIVE_INFINITY
+
+    allStrokes.forEach { stroke ->
+        stroke.points.forEach { p ->
+            minX = min(minX, p.x)
+            minY = min(minY, p.y)
+            maxX = max(maxX, p.x)
+            maxY = max(maxY, p.y)
+        }
+    }
+
+    val bitmap = Bitmap.createBitmap(canvasSize, canvasSize, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    canvas.drawColor(android.graphics.Color.WHITE)
+
+    if (minX.isFinite() && maxX > minX && maxY > minY) {
+        val pad = canvasSize * 0.12f
+        val boxW = maxX - minX
+        val boxH = maxY - minY
+        val scale = min((canvasSize - pad * 2f) / boxW, (canvasSize - pad * 2f) / boxH)
+        val offsetX = (canvasSize - boxW * scale) / 2f - minX * scale
+        val offsetY = (canvasSize - boxH * scale) / 2f - minY * scale
+
+        val paint = Paint().apply {
+            color = android.graphics.Color.BLACK
+            style = Paint.Style.STROKE
+            strokeWidth = 12f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            isAntiAlias = true
+        }
+
+        allStrokes.forEach { stroke ->
+            if (stroke.points.size > 1) {
+                val path = android.graphics.Path().apply {
+                    val p0 = stroke.points.first()
+                    moveTo(p0.x * scale + offsetX, p0.y * scale + offsetY)
+                    for (i in 1 until stroke.points.size) {
+                        val p = stroke.points[i]
+                        lineTo(p.x * scale + offsetX, p.y * scale + offsetY)
+                    }
+                }
+                canvas.drawPath(path, paint)
+            }
+        }
+    }
+
+    return ByteArrayOutputStream().use { out ->
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        out.toByteArray()
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -115,23 +274,47 @@ fun AnimalDoodleScreen(modifier: Modifier = Modifier) {
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
-    // 塗鴉筆畫與上方提示文字
     val strokes = remember { mutableStateListOf<DrawnStroke>() }
     var currentPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
-    var feedbackMessage by remember { mutableStateOf("請在畫布塗鴉，再按「辨識」") }
+    var feedbackMessage by remember { mutableStateOf("請先塗鴉") }
+    var isRecognizing by remember { mutableStateOf(false) }
 
     fun clearCanvas() {
         strokes.clear()
         currentPoints = emptyList()
-        feedbackMessage = "請在畫布塗鴉，再按「辨識」"
+        feedbackMessage = "請先塗鴉"
     }
 
     fun recognizeDrawing() {
         val totalPoints = strokes.sumOf { it.points.size } + currentPoints.size
-        feedbackMessage = if (totalPoints < 8) {
-            "請在畫布塗鴉，再按「辨識」"
-        } else {
-            "已辨識塗鴉（筆畫數：${strokes.size}）｜目標：${selectedAnimal.displayName}"
+        if (totalPoints < 8) {
+            feedbackMessage = "請先塗鴉"
+            return
+        }
+        if (isRecognizing) return
+
+        isRecognizing = true
+        feedbackMessage = "辨識中..."
+        val snapshotStrokes = strokes.toList()
+        val snapshotCurrent = currentPoints.toList()
+        val targetAnimal = selectedAnimal
+
+        coroutineScope.launch {
+            val pngBytes = strokesToPngBytes(snapshotStrokes, snapshotCurrent)
+            val result = AutoDrawRecognizer.recognize(
+                pngBytes = pngBytes,
+                hfToken = null // 若需要驗證可填入 Hugging Face Token
+            )
+            isRecognizing = false
+
+            result.onSuccess { r ->
+                val isCorrect = r.label.lowercase().contains(targetAnimal.targetKey)
+                val verdict = if (isCorrect) "答對" else "答錯"
+                val scoreText = r.score?.let { " (${(it * 100).toInt()}%)" } ?: ""
+                feedbackMessage = "辨識：${r.label}$scoreText｜$verdict"
+            }.onFailure { err ->
+                feedbackMessage = "辨識失敗：${err.message ?: "網路錯誤"}"
+            }
         }
     }
 
@@ -141,7 +324,6 @@ fun AnimalDoodleScreen(modifier: Modifier = Modifier) {
             .background(Color(0xFFFBF7FF))
             .border(1.dp, Color(0xFF374151))
     ) {
-        // 頂部標題 + 辨識/清除按鈕 + 提示文字
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -166,14 +348,16 @@ fun AnimalDoodleScreen(modifier: Modifier = Modifier) {
 
             Button(
                 onClick = { recognizeDrawing() },
+                enabled = !isRecognizing,
                 shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5D537B))
             ) {
-                Text("辨識", color = Color.White)
+                Text(if (isRecognizing) "辨識中" else "辨識", color = Color.White)
             }
 
             Button(
                 onClick = { clearCanvas() },
+                enabled = !isRecognizing,
                 shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5D537B))
             ) {
@@ -190,7 +374,6 @@ fun AnimalDoodleScreen(modifier: Modifier = Modifier) {
 
         HorizontalDivider(thickness = 1.dp, color = Color(0xFFD1D5DB))
 
-        // 主體：左側動物上下捲動 + 右側藍色邊框自由塗鴉畫布
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -332,7 +515,12 @@ fun AnimalRowItem(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            AnimalArtwork(animal = animal)
+            Image(
+                painter = painterResource(id = animal.drawableRes),
+                contentDescription = animal.displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         Text(
